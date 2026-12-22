@@ -1,0 +1,483 @@
+`timescale 1ns/1ps
+
+module dma_fifo #(
+    parameter DATA_WIDTH = 32,
+    parameter DEPTH = 16,
+    parameter PTR_WIDTH = 4,
+    parameter COUNT_WIDTH = 5
+) (
+    input clk,
+    input rst_n,
+    input push,
+    input pop,
+    input [DATA_WIDTH-1:0] din,
+    output [DATA_WIDTH-1:0] dout,
+    output full,
+    output empty,
+    output [COUNT_WIDTH-1:0] count
+);
+    reg [DATA_WIDTH-1:0] mem [0:DEPTH-1];
+    reg [PTR_WIDTH-1:0] wr_ptr;
+    reg [PTR_WIDTH-1:0] rd_ptr;
+    reg [COUNT_WIDTH-1:0] count_reg;
+    wire push_accept;
+    wire pop_accept;
+
+    assign count = count_reg;
+    assign full = (count_reg == DEPTH);
+    assign empty = (count_reg == 0);
+    assign dout = mem[rd_ptr];
+
+    assign pop_accept = pop && !empty;
+    assign push_accept = push && (!full || pop_accept);
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wr_ptr <= 0;
+            rd_ptr <= 0;
+            count_reg <= 0;
+        end else begin
+            if (push_accept) begin
+                mem[wr_ptr] <= din;
+                if (wr_ptr == DEPTH-1)
+                    wr_ptr <= 0;
+                else
+                    wr_ptr <= wr_ptr + 1'b1;
+            end
+
+            if (pop_accept) begin
+                if (rd_ptr == DEPTH-1)
+                    rd_ptr <= 0;
+                else
+                    rd_ptr <= rd_ptr + 1'b1;
+            end
+
+            case ({push_accept, pop_accept})
+                2'b10: count_reg <= count_reg + 1'b1;
+                2'b01: count_reg <= count_reg - 1'b1;
+                default: count_reg <= count_reg;
+            endcase
+        end
+    end
+endmodule
+
+
+module dma_burst_controller (
+    input clk,
+    input rst_n,
+    input start,
+    input [31:0] src_addr,
+    input [31:0] dst_addr,
+    input [31:0] length_words,
+    output reg busy,
+    output reg done,
+    output reg error,
+
+    output rd_req_valid,
+    input rd_req_ready,
+    output [31:0] rd_req_addr,
+    output [2:0] rd_req_len,
+
+    input rd_data_valid,
+    output rd_data_ready,
+    input [31:0] rd_data,
+    input rd_data_last,
+    input rd_resp_valid,
+    output rd_resp_ready,
+    input rd_resp_error,
+
+    output wr_req_valid,
+    input wr_req_ready,
+    output [31:0] wr_req_addr,
+    output [2:0] wr_req_len,
+
+    output wr_data_valid,
+    input wr_data_ready,
+    output [31:0] wr_data,
+    output wr_data_last,
+    input wr_resp_valid,
+    output wr_resp_ready,
+    input wr_resp_error
+);
+    localparam FIFO_DEPTH = 16;
+
+    localparam R_IDLE = 3'd0;
+    localparam R_REQ = 3'd1;
+    localparam R_DATA = 3'd2;
+    localparam R_RESP = 3'd3;
+    localparam R_SPACE = 3'd4;
+    localparam R_COMMIT = 3'd5;
+
+    localparam W_IDLE = 3'd0;
+    localparam W_REQ = 3'd1;
+    localparam W_DATA = 3'd2;
+    localparam W_RESP = 3'd3;
+
+    reg [2:0] rstate;
+    reg [1:0] wstate;
+
+    reg [31:0] src_base;
+    reg [31:0] dst_base;
+    reg [31:0] total_words;
+    reg [31:0] rd_words_committed;
+    reg [31:0] wr_words_completed;
+
+    reg [31:0] rd_req_addr_reg;
+    reg [2:0] rd_req_len_reg;
+    reg [31:0] wr_req_addr_reg;
+    reg [2:0] wr_req_len_reg;
+
+    reg [2:0] rd_burst_len;
+    reg [2:0] rd_beat;
+    reg [2:0] commit_beat;
+    reg [2:0] wr_burst_len;
+    reg [2:0] wr_beat;
+
+    reg [31:0] stage_mem [0:3];
+
+    wire [31:0] fifo_dout;
+    wire fifo_full;
+    wire fifo_empty;
+    wire [4:0] fifo_count;
+    wire fifo_push;
+    wire fifo_pop;
+    wire [31:0] fifo_din;
+
+    wire [63:0] src_end_exclusive;
+    wire [63:0] dst_end_exclusive;
+
+    assign src_end_exclusive = {32'b0, src_addr} +
+                               ({32'b0, length_words} << 2);
+    assign dst_end_exclusive = {32'b0, dst_addr} +
+                               ({32'b0, length_words} << 2);
+
+    assign rd_req_valid = (rstate == R_REQ);
+    assign rd_req_addr = rd_req_addr_reg;
+    assign rd_req_len = rd_req_len_reg;
+    assign rd_data_ready = (rstate == R_DATA);
+    assign rd_resp_ready = (rstate == R_RESP);
+
+    assign wr_req_valid = (wstate == W_REQ);
+    assign wr_req_addr = wr_req_addr_reg;
+    assign wr_req_len = wr_req_len_reg;
+    assign wr_data_valid = (wstate == W_DATA) && !fifo_empty;
+    assign wr_data = fifo_dout;
+    assign wr_data_last = (wr_beat == (wr_burst_len - 1'b1));
+    assign wr_resp_ready = (wstate == W_RESP);
+
+    // Commit only after a successful read response and after ensuring
+    // there is room for the complete staged burst.
+    assign fifo_push = (rstate == R_COMMIT) && !error;
+    assign fifo_din = stage_mem[commit_beat];
+
+    // FIFO words are consumed only on an accepted write-data beat.
+    assign fifo_pop = wr_data_valid && wr_data_ready;
+
+    dma_fifo #(
+        .DATA_WIDTH(32),
+        .DEPTH(16),
+        .PTR_WIDTH(4),
+        .COUNT_WIDTH(5)
+    ) u_fifo (
+        .clk(clk),
+        .rst_n(rst_n),
+        .push(fifo_push),
+        .pop(fifo_pop),
+        .din(fifo_din),
+        .dout(fifo_dout),
+        .full(fifo_full),
+        .empty(fifo_empty),
+        .count(fifo_count)
+    );
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            busy <= 1'b0;
+            done <= 1'b0;
+            error <= 1'b0;
+            rstate <= R_IDLE;
+            wstate <= W_IDLE;
+            src_base <= 0;
+            dst_base <= 0;
+            total_words <= 0;
+            rd_words_committed <= 0;
+            wr_words_completed <= 0;
+            rd_req_addr_reg <= 0;
+            rd_req_len_reg <= 0;
+            wr_req_addr_reg <= 0;
+            wr_req_len_reg <= 0;
+            rd_burst_len <= 0;
+            rd_beat <= 0;
+            commit_beat <= 0;
+            wr_burst_len <= 0;
+            wr_beat <= 0;
+        end else begin
+            done <= 1'b0;
+
+            // Accept configuration only while idle. Validate complete
+            // address ranges with a 64-bit exclusive-end calculation.
+            if (start && !busy) begin
+                error <= 1'b0;
+                if (length_words == 0 ||
+                    src_addr[1:0] != 2'b00 ||
+                    dst_addr[1:0] != 2'b00 ||
+                    src_end_exclusive > 64'h0000000100000000 ||
+                    dst_end_exclusive > 64'h0000000100000000) begin
+                    error <= 1'b1;
+                    busy <= 1'b0;
+                end else begin
+                    src_base <= src_addr;
+                    dst_base <= dst_addr;
+                    total_words <= length_words;
+                    rd_words_committed <= 0;
+                    wr_words_completed <= 0;
+                    busy <= 1'b1;
+                    rstate <= R_IDLE;
+                    wstate <= W_IDLE;
+                end
+            end
+
+            // READ CHANNEL FSM
+            case (rstate)
+                R_IDLE: begin
+                    if (busy && !error &&
+                        (rd_words_committed < total_words)) begin
+                        rd_req_addr_reg <= src_base +
+                                           (rd_words_committed << 2);
+                        if ((total_words - rd_words_committed) >= 4)
+                            rd_req_len_reg <= 3'd4;
+                        else
+                            rd_req_len_reg <=
+                                total_words - rd_words_committed;
+                        rd_burst_len <=
+                            ((total_words - rd_words_committed) >= 4) ?
+                            3'd4 : (total_words - rd_words_committed);
+                        rd_beat <= 0;
+                        rstate <= R_REQ;
+                    end
+                end
+
+                R_REQ: begin
+                    // Once valid is presented, keep the request stable
+                    // until accepted even if the other channel reports error.
+                    if (rd_req_valid && rd_req_ready) begin
+                        rd_beat <= 0;
+                        rstate <= R_DATA;
+                    end
+                end
+
+                R_DATA: begin
+                    if (rd_data_valid && rd_data_ready) begin
+                        stage_mem[rd_beat] <= rd_data;
+                        if (rd_data_last !=
+                            (rd_beat == (rd_burst_len - 1'b1)))
+                            error <= 1'b1;
+
+                        if (rd_beat == (rd_burst_len - 1'b1)) begin
+                            rstate <= R_RESP;
+                        end else begin
+                            rd_beat <= rd_beat + 1'b1;
+                        end
+                    end
+                end
+
+                R_RESP: begin
+                    if (rd_resp_valid && rd_resp_ready) begin
+                        if (rd_resp_error) begin
+                            error <= 1'b1;
+                            rstate <= R_IDLE;
+                        end else if (error) begin
+                            // Another channel has failed: resolve this
+                            // read transaction, but do not commit its data.
+                            rstate <= R_IDLE;
+                        end else begin
+                            rstate <= R_SPACE;
+                        end
+                    end
+                end
+
+                R_SPACE: begin
+                    if (error) begin
+                        rstate <= R_IDLE;
+                    end else if (fifo_count <= (FIFO_DEPTH - rd_burst_len)) begin
+                        commit_beat <= 0;
+                        rstate <= R_COMMIT;
+                    end
+                end
+
+                R_COMMIT: begin
+                    if (error) begin
+                        rstate <= R_IDLE;
+                    end else begin
+                        if (commit_beat == (rd_burst_len - 1'b1)) begin
+                            rd_words_committed <=
+                                rd_words_committed + rd_burst_len;
+                            rstate <= R_IDLE;
+                        end else begin
+                            commit_beat <= commit_beat + 1'b1;
+                        end
+                    end
+                end
+
+                default: rstate <= R_IDLE;
+            endcase
+
+            // WRITE CHANNEL FSM
+            case (wstate)
+                W_IDLE: begin
+                    if (busy && !error &&
+                        (wr_words_completed < total_words)) begin
+                        if ((total_words - wr_words_completed) >= 4) begin
+                            if (fifo_count >= 4) begin
+                                wr_req_len_reg <= 3'd4;
+                                wr_burst_len <= 3'd4;
+                                wr_req_addr_reg <= dst_base +
+                                                   (wr_words_completed << 2);
+                                wr_beat <= 0;
+                                wstate <= W_REQ;
+                            end
+                        end else if (fifo_count >=
+                                     (total_words - wr_words_completed)) begin
+                            wr_req_len_reg <=
+                                total_words - wr_words_completed;
+                            wr_burst_len <=
+                                total_words - wr_words_completed;
+                            wr_req_addr_reg <= dst_base +
+                                               (wr_words_completed << 2);
+                            wr_beat <= 0;
+                            wstate <= W_REQ;
+                        end
+                    end
+                end
+
+                W_REQ: begin
+                    if (wr_req_valid && wr_req_ready) begin
+                        wr_beat <= 0;
+                        wstate <= W_DATA;
+                    end
+                end
+
+                W_DATA: begin
+                    if (wr_data_valid && wr_data_ready) begin
+                        if (wr_beat == (wr_burst_len - 1'b1)) begin
+                            wstate <= W_RESP;
+                        end else begin
+                            wr_beat <= wr_beat + 1'b1;
+                        end
+                    end
+                end
+
+                W_RESP: begin
+                    if (wr_resp_valid && wr_resp_ready) begin
+                        if (wr_resp_error) begin
+                            error <= 1'b1;
+                        end else begin
+                            wr_words_completed <=
+                                wr_words_completed + wr_burst_len;
+                        end
+                        wstate <= W_IDLE;
+                    end
+                end
+
+                default: wstate <= W_IDLE;
+            endcase
+
+            // Completion requires all words committed from read staging,
+            // all writes response-confirmed, no active transactions, and
+            // no residual FIFO data.
+            if (busy && !error &&
+                (rd_words_committed == total_words) &&
+                (wr_words_completed == total_words) &&
+                (rstate == R_IDLE) && (wstate == W_IDLE) &&
+                fifo_empty) begin
+                done <= 1'b1;
+                busy <= 1'b0;
+            end
+
+            // On error, wait until both accepted channel transactions have
+            // been resolved. Unwritten FIFO words are retained but not
+            // reported as a successful transfer.
+            if (busy && error &&
+                (rstate == R_IDLE) && (wstate == W_IDLE)) begin
+                busy <= 1'b0;
+            end
+        end
+    end
+endmodule
+
+// Synthesizable top-level wrapper for the burst DMA controller.
+// The external memory/bus interface is intentionally exposed as ports.
+// Do not include the behavioral memory model or testbench in synthesis.
+module dma_top (
+    input clk,
+    input rst_n,
+    input start,
+    input [31:0] src_addr,
+    input [31:0] dst_addr,
+    input [31:0] length_words,
+    output busy,
+    output done,
+    output error,
+
+    output rd_req_valid,
+    input rd_req_ready,
+    output [31:0] rd_req_addr,
+    output [2:0] rd_req_len,
+
+    input rd_data_valid,
+    output rd_data_ready,
+    input [31:0] rd_data,
+    input rd_data_last,
+    input rd_resp_valid,
+    output rd_resp_ready,
+    input rd_resp_error,
+
+    output wr_req_valid,
+    input wr_req_ready,
+    output [31:0] wr_req_addr,
+    output [2:0] wr_req_len,
+
+    output wr_data_valid,
+    input wr_data_ready,
+    output [31:0] wr_data,
+    output wr_data_last,
+    input wr_resp_valid,
+    output wr_resp_ready,
+    input wr_resp_error
+);
+    dma_burst_controller u_dma_burst_controller (
+        .clk(clk),
+        .rst_n(rst_n),
+        .start(start),
+        .src_addr(src_addr),
+        .dst_addr(dst_addr),
+        .length_words(length_words),
+        .busy(busy),
+        .done(done),
+        .error(error),
+
+        .rd_req_valid(rd_req_valid),
+        .rd_req_ready(rd_req_ready),
+        .rd_req_addr(rd_req_addr),
+        .rd_req_len(rd_req_len),
+        .rd_data_valid(rd_data_valid),
+        .rd_data_ready(rd_data_ready),
+        .rd_data(rd_data),
+        .rd_data_last(rd_data_last),
+        .rd_resp_valid(rd_resp_valid),
+        .rd_resp_ready(rd_resp_ready),
+        .rd_resp_error(rd_resp_error),
+
+        .wr_req_valid(wr_req_valid),
+        .wr_req_ready(wr_req_ready),
+        .wr_req_addr(wr_req_addr),
+        .wr_req_len(wr_req_len),
+        .wr_data_valid(wr_data_valid),
+        .wr_data_ready(wr_data_ready),
+        .wr_data(wr_data),
+        .wr_data_last(wr_data_last),
+        .wr_resp_valid(wr_resp_valid),
+        .wr_resp_ready(wr_resp_ready),
+        .wr_resp_error(wr_resp_error)
+    );
+endmodule

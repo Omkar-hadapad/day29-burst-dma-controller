@@ -1,0 +1,896 @@
+// DAY 29 BURST DMA - EXTENDED SELF-CHECKING TESTBENCH PACKAGE
+// File format: plain text Verilog source (.txt)
+//
+// CONTENTS:
+//   1) tb_day29_dma          - regression testbench and test cases
+//   2) dma_memory_model      - behavioral read/write memory model for simulation
+//
+// REQUIRED DESIGN RTL (kept separate): dma_fifo and dma_burst_controller
+// from dma_synth.txt. Do NOT synthesize this testbench or memory model.
+//
+// Suggested simulation compile order (adjust to simulator syntax):
+//   xrun dma_synth.txt tb_day29_dma_all_cases.txt
+//   iverilog -g2005 -s tb_day29_dma -o dma_tb.out dma_synth.txt tb_day29_dma_all_cases.txt
+//   vvp dma_tb.out
+//
+// The testbench includes $display, tasks, delays, force/release, hierarchical
+// memory initialization and a global timeout. These are simulation-only.
+
+`timescale 1ns/1ps
+module tb_day29_dma;
+    reg clk, rst_n, start;
+    reg [31:0] src_addr, dst_addr, length_words;
+    wire busy, done, error;
+
+    wire rd_req_valid, rd_req_ready;
+    wire [31:0] rd_req_addr;
+    wire [2:0] rd_req_len;
+    wire rd_data_valid, rd_data_ready;
+    wire [31:0] rd_data;
+    wire rd_data_last, rd_resp_valid, rd_resp_ready, rd_resp_error;
+
+    wire wr_req_valid, wr_req_ready;
+    wire [31:0] wr_req_addr;
+    wire [2:0] wr_req_len;
+    wire wr_data_valid, wr_data_ready;
+    wire [31:0] wr_data;
+    wire wr_data_last, wr_resp_valid, wr_resp_ready, wr_resp_error;
+
+    reg inject_rd_error, inject_wr_error;
+
+    // Independent FIFO instance for FIFO unit tests.
+    reg fifo_push, fifo_pop;
+    reg [31:0] fifo_din;
+    wire [31:0] fifo_dout;
+    wire fifo_full, fifo_empty;
+    wire [4:0] fifo_count;
+
+    integer total_tests, passed_tests, failed_tests;
+    integer total_words_checked;
+    integer read_request_count, write_request_count;
+    integer i, k;
+    integer local_fail;
+    integer timeout_count;
+    reg [31:0] expected_word;
+    reg [31:0] held_addr;
+    reg [2:0] held_len;
+    reg done_seen;
+
+    dma_burst_controller dut (
+        .clk(clk), .rst_n(rst_n), .start(start),
+        .src_addr(src_addr), .dst_addr(dst_addr),
+        .length_words(length_words), .busy(busy), .done(done), .error(error),
+        .rd_req_valid(rd_req_valid), .rd_req_ready(rd_req_ready),
+        .rd_req_addr(rd_req_addr), .rd_req_len(rd_req_len),
+        .rd_data_valid(rd_data_valid), .rd_data_ready(rd_data_ready),
+        .rd_data(rd_data), .rd_data_last(rd_data_last),
+        .rd_resp_valid(rd_resp_valid), .rd_resp_ready(rd_resp_ready),
+        .rd_resp_error(rd_resp_error),
+        .wr_req_valid(wr_req_valid), .wr_req_ready(wr_req_ready),
+        .wr_req_addr(wr_req_addr), .wr_req_len(wr_req_len),
+        .wr_data_valid(wr_data_valid), .wr_data_ready(wr_data_ready),
+        .wr_data(wr_data), .wr_data_last(wr_data_last),
+        .wr_resp_valid(wr_resp_valid), .wr_resp_ready(wr_resp_ready),
+        .wr_resp_error(wr_resp_error)
+    );
+
+    dma_memory_model mem_model (
+        .clk(clk), .rst_n(rst_n),
+        .rd_req_valid(rd_req_valid), .rd_req_ready(rd_req_ready),
+        .rd_req_addr(rd_req_addr), .rd_req_len(rd_req_len),
+        .rd_data_valid(rd_data_valid), .rd_data_ready(rd_data_ready),
+        .rd_data(rd_data), .rd_data_last(rd_data_last),
+        .rd_resp_valid(rd_resp_valid), .rd_resp_ready(rd_resp_ready),
+        .rd_resp_error(rd_resp_error),
+        .wr_req_valid(wr_req_valid), .wr_req_ready(wr_req_ready),
+        .wr_req_addr(wr_req_addr), .wr_req_len(wr_req_len),
+        .wr_data_valid(wr_data_valid), .wr_data_ready(wr_data_ready),
+        .wr_data(wr_data), .wr_data_last(wr_data_last),
+        .wr_resp_valid(wr_resp_valid), .wr_resp_ready(wr_resp_ready),
+        .wr_resp_error(wr_resp_error),
+        .inject_rd_error(inject_rd_error), .inject_wr_error(inject_wr_error)
+    );
+
+    dma_fifo #(.DATA_WIDTH(32), .DEPTH(16), .PTR_WIDTH(4), .COUNT_WIDTH(5))
+    fifo_unit (
+        .clk(clk), .rst_n(rst_n), .push(fifo_push), .pop(fifo_pop),
+        .din(fifo_din), .dout(fifo_dout), .full(fifo_full),
+        .empty(fifo_empty), .count(fifo_count)
+    );
+
+    initial begin
+        clk = 1'b0;
+        forever #5 clk = ~clk;
+    end
+
+    // Cumulative handshake counters: do not clear these on each DUT reset.
+    // They are initialized once in the main initial block and count every
+    // accepted request across the complete regression.
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (rd_req_valid && rd_req_ready)
+                read_request_count <= read_request_count + 1;
+            if (wr_req_valid && wr_req_ready)
+                write_request_count <= write_request_count + 1;
+        end
+    end
+
+    task begin_test;
+        input [8*120-1:0] name;
+        begin
+            total_tests = total_tests + 1;
+            local_fail = 0;
+            timeout_count = 0;
+            $display("");
+            $display("----------------------------------------------------------------");
+            $display("[TEST %02d] START: %0s", total_tests, name);
+            $display("----------------------------------------------------------------");
+        end
+    endtask
+
+    task pass_test;
+        input [8*160-1:0] detail;
+        begin
+            passed_tests = passed_tests + 1;
+            $display("[TEST %02d] PASS : %0s", total_tests, detail);
+        end
+    endtask
+
+    task fail_test;
+        input [8*200-1:0] detail;
+        begin
+            failed_tests = failed_tests + 1;
+            local_fail = local_fail + 1;
+            $display("[TEST %02d] FAIL : %0s", total_tests, detail);
+        end
+    endtask
+
+    task reset_dut;
+        begin
+            @(negedge clk);
+            rst_n = 1'b0;
+            start = 1'b0;
+            fifo_push = 1'b0;
+            fifo_pop = 1'b0;
+            repeat (3) @(negedge clk);
+            rst_n = 1'b1;
+            repeat (2) @(negedge clk);
+        end
+    endtask
+
+    task initialize_mem;
+        integer m;
+        begin
+            for (m = 0; m < 1024; m = m + 1)
+                mem_model.mem[m] = 32'b0;
+        end
+    endtask
+
+    task run_transfer;
+        input integer words;
+        input [8*80-1:0] label_text;
+        begin
+            begin_test(label_text);
+            local_fail = 0;
+            timeout_count = 0;
+            done_seen = 1'b0;
+
+            // k is a module-scope debug loop index so it can be watched in SimVision.
+            for (k = 0; k < words; k = k + 1) begin
+                mem_model.mem[64+k] = 32'hA500_0000 ^ (k * 32'h0101_0101);
+                mem_model.mem[128+k] = 32'hDEAD_BEEF;
+            end
+
+            @(negedge clk);
+            src_addr = 32'h0000_0100;
+            dst_addr = 32'h0000_0200;
+            length_words = words;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+
+            while ((done !== 1'b1) && (error !== 1'b1) &&
+                   (timeout_count < 5000)) begin
+                @(negedge clk);
+                timeout_count = timeout_count + 1;
+            end
+
+            if (done === 1'b1)
+                done_seen = 1'b1;
+
+            if (timeout_count >= 5000) begin
+                fail_test("Timeout waiting for done/error");
+            end else if (error !== 1'b0) begin
+                fail_test("Unexpected error during normal transfer");
+            end else if (done_seen !== 1'b1) begin
+                fail_test("Done pulse was not observed");
+            end else begin
+                for (k = 0; k < words; k = k + 1) begin
+                    expected_word = 32'hA500_0000 ^ (k * 32'h0101_0101);
+                    if (mem_model.mem[128+k] !== expected_word) begin
+                        local_fail = local_fail + 1;
+                        $display("  MISMATCH address=0x%08h expected=0x%08h actual=0x%08h",
+                                 32'h0000_0200 + k*4, expected_word,
+                                 mem_model.mem[128+k]);
+                    end else begin
+                        total_words_checked = total_words_checked + 1;
+                    end
+                end
+                if (local_fail == 0)
+                    pass_test("Transfer completed; all destination words match");
+                else
+                    fail_test("Scoreboard found timeout/status/data mismatch");
+            end
+            repeat (2) @(negedge clk);
+        end
+    endtask
+
+    task run_invalid_config;
+        input [31:0] test_src;
+        input [31:0] test_dst;
+        input [31:0] test_len;
+        input [8*100-1:0] label_text;
+        begin
+            begin_test(label_text);
+            @(negedge clk);
+            src_addr = test_src;
+            dst_addr = test_dst;
+            length_words = test_len;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+            #1;
+            if (error !== 1'b1)
+                fail_test("Invalid configuration did not assert error");
+            else if ((rd_req_valid !== 1'b0) || (wr_req_valid !== 1'b0))
+                fail_test("Memory request was issued for invalid configuration");
+            else
+                pass_test("Invalid configuration rejected with no active request");
+            repeat (2) @(negedge clk);
+        end
+    endtask
+
+    task fifo_push_word;
+        input [31:0] value;
+        begin
+            @(negedge clk);
+            fifo_din = value;
+            fifo_push = 1'b1;
+            fifo_pop = 1'b0;
+            @(negedge clk);
+            fifo_push = 1'b0;
+        end
+    endtask
+
+    task fifo_pop_check;
+        input [31:0] expected;
+        input [8*100-1:0] description;
+        begin
+            begin_test(description);
+            if (fifo_empty) begin
+                fail_test("FIFO unexpectedly empty before pop");
+            end else if (fifo_dout !== expected) begin
+                $display("  FIFO expected=0x%08h actual=0x%08h", expected, fifo_dout);
+                fail_test("FIFO data/order mismatch");
+            end else begin
+                @(negedge clk);
+                fifo_pop = 1'b1;
+                fifo_push = 1'b0;
+                @(negedge clk);
+                fifo_pop = 1'b0;
+                pass_test("Expected FIFO word observed and popped");
+            end
+        end
+    endtask
+
+    task run_fifo_tests;
+        integer j;
+        integer errors_before;
+        begin
+            // FIFO reset / empty behavior.
+            begin_test("FIFO reset and empty status");
+            if ((fifo_empty !== 1'b1) || (fifo_full !== 1'b0) ||
+                (fifo_count !== 0))
+                fail_test("FIFO reset flags/count incorrect");
+            else
+                pass_test("FIFO empty, not full, count=0");
+
+            // Empty pop should not decrement below zero.
+            begin_test("FIFO pop while empty");
+            @(negedge clk);
+            fifo_pop = 1'b1;
+            @(negedge clk);
+            fifo_pop = 1'b0;
+            if ((fifo_empty !== 1'b1) || (fifo_count !== 0))
+                fail_test("Empty pop changed FIFO state");
+            else
+                pass_test("Empty pop safely ignored");
+
+            // One word push/readback.
+            fifo_push_word(32'h1234_ABCD);
+            fifo_pop_check(32'h1234_ABCD, "FIFO single-word readback");
+
+            // Fill all entries, reject extra push, verify full.
+            for (j = 0; j < 16; j = j + 1)
+                fifo_push_word(32'hF000_0000 + j);
+            begin_test("FIFO fill to depth 16");
+            if ((fifo_full !== 1'b1) || (fifo_count !== 16))
+                fail_test("FIFO did not reach full at 16 entries");
+            else
+                pass_test("FIFO full flag and count correct");
+
+            begin_test("FIFO push while full");
+            fifo_push_word(32'hEEEE_EEEE);
+            if ((fifo_full !== 1'b1) || (fifo_count !== 16))
+                fail_test("Push while full corrupted FIFO occupancy");
+            else
+                pass_test("FIFO remained full after extra push attempt");
+
+            // Drain and check ordering.
+            for (j = 0; j < 16; j = j + 1)
+                fifo_pop_check(32'hF000_0000 + j, "FIFO ordering check");
+
+            begin_test("FIFO empty after draining");
+            if ((fifo_empty !== 1'b1) || (fifo_count !== 0))
+                fail_test("FIFO not empty after draining");
+            else
+                pass_test("FIFO empty after all 16 words popped");
+
+            // Pointer wraparound: use three batches of eight words.
+            // A 16-entry FIFO cannot hold 24 words at once; drain each batch
+            // before pushing the next so the test checks wraparound/order,
+            // not intentional overflow.
+            for (j = 0; j < 3; j = j + 1) begin
+                for (i = 0; i < 8; i = i + 1)
+                    fifo_push_word(32'hB000_0000 + (j * 8) + i);
+                for (i = 0; i < 8; i = i + 1)
+                    fifo_pop_check(32'hB000_0000 + (j * 8) + i,
+                                   "FIFO pointer wraparound/order");
+            end
+
+            // Simultaneous push/pop at full: FIFO implementation accepts push
+            // if pop is accepted, preserving count and replacing oldest slot.
+            for (j = 0; j < 16; j = j + 1)
+                fifo_push_word(32'hC000_0000 + j);
+            begin_test("FIFO simultaneous push/pop at full");
+            @(negedge clk);
+            fifo_din = 32'hCAFE_0001;
+            fifo_push = 1'b1;
+            fifo_pop = 1'b1;
+            @(negedge clk);
+            fifo_push = 1'b0;
+            fifo_pop = 1'b0;
+            if ((fifo_full !== 1'b1) || (fifo_count !== 16))
+                fail_test("Simultaneous full push/pop count incorrect");
+            else
+                pass_test("Count remains 16 under simultaneous accepted push/pop");
+            // Drain to restore a known empty state.
+            for (j = 0; j < 16; j = j + 1) begin
+                @(negedge clk);
+                fifo_pop = 1'b1;
+                @(negedge clk);
+                fifo_pop = 1'b0;
+            end
+        end
+    endtask
+
+    task run_read_error;
+        integer tmo;
+        begin
+            begin_test("Injected read response error");
+            inject_rd_error = 1'b1;
+            @(negedge clk);
+            src_addr = 32'h100;
+            dst_addr = 32'h200;
+            length_words = 4;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+            tmo = 0;
+            while ((error !== 1'b1) && (tmo < 1500)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+            end
+            if (tmo >= 1500)
+                fail_test("Timeout waiting for read error");
+            else
+                pass_test("Read response error detected");
+            inject_rd_error = 1'b0;
+            repeat (5) @(negedge clk);
+        end
+    endtask
+
+    task run_write_error;
+        integer tmo;
+        begin
+            begin_test("Injected write response error");
+            inject_wr_error = 1'b1;
+            @(negedge clk);
+            src_addr = 32'h100;
+            dst_addr = 32'h200;
+            length_words = 4;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+            tmo = 0;
+            while ((error !== 1'b1) && (tmo < 2000)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+            end
+            if (tmo >= 2000)
+                fail_test("Timeout waiting for write error");
+            else
+                pass_test("Write response error detected");
+            inject_wr_error = 1'b0;
+            repeat (5) @(negedge clk);
+        end
+    endtask
+
+    task run_done_pulse_check;
+        integer tmo;
+        integer high_cycles;
+        begin
+            begin_test("done pulse is exactly one clock cycle");
+            for (i = 0; i < 2; i = i + 1)
+                mem_model.mem[64+i] = 32'hD00D_0000 + i;
+            @(negedge clk);
+            src_addr = 32'h100;
+            dst_addr = 32'h200;
+            length_words = 2;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+            tmo = 0;
+            timeout_count = 0;
+            done_seen = 1'b0;
+            while ((done !== 1'b1) && (error !== 1'b1) && (tmo < 1000)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+                timeout_count = timeout_count + 1;
+            end
+            if (done === 1'b1)
+                done_seen = 1'b1;
+            if ((tmo >= 1000) || (error !== 1'b0) || (done_seen !== 1'b1)) begin
+                fail_test("Transfer failed before done pulse check");
+            end else begin
+                high_cycles = 1;
+                @(negedge clk);
+                if (done === 1'b1)
+                    high_cycles = high_cycles + 1;
+                if (high_cycles == 1)
+                    pass_test("done observed high for one sampled cycle");
+                else
+                    fail_test("done remained high for more than one cycle");
+            end
+        end
+    endtask
+
+    task run_start_while_busy;
+        integer tmo;
+        reg [31:0] first_src;
+        begin
+            begin_test("start while busy does not replace active configuration");
+            for (i = 0; i < 4; i = i + 1) begin
+                mem_model.mem[64+i] = 32'h1111_0000 + i;
+                mem_model.mem[192+i] = 0;
+            end
+            @(negedge clk);
+            src_addr = 32'h100;
+            dst_addr = 32'h300;
+            length_words = 4;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+
+            // Wait until the transfer is active, then pulse a different config.
+            tmo = 0;
+            timeout_count = 0;
+            while ((busy !== 1'b1) && (tmo < 50)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+                timeout_count = timeout_count + 1;
+            end
+            if (busy !== 1'b1) begin
+                fail_test("DMA did not enter busy state");
+            end else begin
+                @(negedge clk);
+                src_addr = 32'h400;
+                dst_addr = 32'h500;
+                length_words = 1;
+                start = 1'b1;
+                @(negedge clk);
+                start = 1'b0;
+
+                tmo = 0;
+                timeout_count = 0;
+                while ((done !== 1'b1) && (error !== 1'b1) && (tmo < 2000)) begin
+                    @(negedge clk);
+                    tmo = tmo + 1;
+                    timeout_count = timeout_count + 1;
+                end
+                if ((error !== 1'b0) || (done !== 1'b1)) begin
+                    fail_test("Active transfer failed");
+                end else if ((mem_model.mem[192] !== 32'h1111_0000) ||
+                             (mem_model.mem[195] !== 32'h1111_0003)) begin
+                    fail_test("Active transfer destination data incorrect");
+                end else begin
+                    pass_test("Active transfer retained its original configuration");
+                end
+            end
+            repeat (2) @(negedge clk);
+        end
+    endtask
+
+    task run_request_stability;
+        integer tmo;
+        begin
+            begin_test("Read request payload stable under backpressure");
+            // Force the memory-side ready low before the controller can issue
+            // and handshake the next read request.
+            force mem_model.rd_req_ready = 1'b0;
+            held_addr = 32'b0;
+            held_len = 3'b0;
+            timeout_count = 0;
+            @(negedge clk);
+            src_addr = 32'h100;
+            dst_addr = 32'h200;
+            length_words = 4;
+            start = 1'b1;
+            @(negedge clk);
+            start = 1'b0;
+
+            tmo = 0;
+            while ((rd_req_valid !== 1'b1) && (tmo < 100)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+                timeout_count = timeout_count + 1;
+            end
+
+            if (tmo >= 100) begin
+                release mem_model.rd_req_ready;
+                fail_test("Read request did not assert under stall");
+            end else begin
+                held_addr = rd_req_addr;
+                held_len = rd_req_len;
+                repeat (3) begin
+                    @(negedge clk);
+                    if ((rd_req_valid !== 1'b1) ||
+                        (rd_req_addr !== held_addr) ||
+                        (rd_req_len !== held_len)) begin
+                        fail_test("Read request changed while ready was low");
+                    end
+                end
+                if ((rd_req_valid === 1'b1) &&
+                    (rd_req_addr === held_addr) && (rd_req_len === held_len))
+                    pass_test("Read request valid/address/length remained stable");
+            end
+            release mem_model.rd_req_ready;
+            // Let the presented request and transfer resolve before next reset.
+            tmo = 0;
+            timeout_count = 0;
+            while ((busy === 1'b1) && (tmo < 1000)) begin
+                @(negedge clk);
+                tmo = tmo + 1;
+                timeout_count = timeout_count + 1;
+            end
+            reset_dut();
+        end
+    endtask
+
+    task print_summary;
+        begin
+            $display("");
+            $display("================================================================");
+            $display("             DAY 29 DMA REGRESSION SUMMARY");
+            $display("================================================================");
+            $display(" Executed scenarios : %0d", total_tests);
+            $display(" PASS               : %0d", passed_tests);
+            $display(" FAIL               : %0d", failed_tests);
+            $display(" Destination words checked : %0d", total_words_checked);
+            $display(" Read request handshakes    : %0d", read_request_count);
+            $display(" Write request handshakes   : %0d", write_request_count);
+            if ((failed_tests == 0) && (total_tests > 0))
+                $display(" FINAL RESULT       : PASS (for executed tests only)");
+            else
+                $display(" FINAL RESULT       : FAIL");
+            $display(" Coverage reminder  : simulation does not replace RTL review or synthesis");
+            $display("================================================================");
+        end
+    endtask
+
+    initial begin
+        rst_n = 1'b0;
+        start = 1'b0;
+        src_addr = 0;
+        dst_addr = 0;
+        length_words = 0;
+        inject_rd_error = 1'b0;
+        inject_wr_error = 1'b0;
+        fifo_push = 1'b0;
+        fifo_pop = 1'b0;
+        fifo_din = 0;
+        total_tests = 0;
+        passed_tests = 0;
+        failed_tests = 0;
+        total_words_checked = 0;
+        read_request_count = 0;
+        write_request_count = 0;
+        k = 0;
+        local_fail = 0;
+        timeout_count = 0;
+        expected_word = 32'b0;
+        held_addr = 32'b0;
+        held_len = 3'b0;
+        done_seen = 1'b0;
+
+        $display("");
+        $display("================================================================");
+        $display(" DAY 29 BURST DMA - EXTENDED VERILOG-2001 REGRESSION");
+        $display("================================================================");
+
+        for (i = 0; i < 1024; i = i + 1)
+            mem_model.mem[i] = 0;
+
+        reset_dut();
+
+        begin_test("Reset status and idle state");
+        if ((busy !== 1'b0) || (done !== 1'b0) || (error !== 1'b0))
+            fail_test("busy/done/error not clear after reset");
+        else if ((rd_req_valid !== 1'b0) || (wr_req_valid !== 1'b0))
+            fail_test("Memory request active while idle");
+        else
+            pass_test("Status clear and no requests in idle state");
+
+        run_fifo_tests;
+
+        // Standard burst boundary tests.
+        run_transfer(1,  "One-word transfer");
+        run_transfer(4,  "Four-word full burst");
+        run_transfer(5,  "Five words: 4+1 bursts");
+        run_transfer(7,  "Seven words: 4+3 bursts");
+        run_transfer(16, "Sixteen-word transfer");
+        run_transfer(20, "Twenty-word transfer");
+
+        // Configuration rejection tests. Reset between invalid attempts so
+        // each one begins with a clean controller state.
+        reset_dut();
+        run_invalid_config(32'h100, 32'h200, 0,
+                           "Reject zero transfer length");
+        reset_dut();
+        run_invalid_config(32'h101, 32'h200, 4,
+                           "Reject misaligned source address");
+        reset_dut();
+        run_invalid_config(32'h100, 32'h201, 4,
+                           "Reject misaligned destination address");
+        reset_dut();
+        run_invalid_config(32'hFFFF_FFFC, 32'h200, 2,
+                           "Reject source address range overflow");
+        reset_dut();
+        run_invalid_config(32'h100, 32'hFFFF_FFFC, 2,
+                           "Reject destination address range overflow");
+
+        reset_dut();
+        run_request_stability;
+
+        reset_dut();
+        run_done_pulse_check;
+
+        reset_dut();
+        run_start_while_busy;
+
+        reset_dut();
+        run_read_error;
+
+        reset_dut();
+        run_write_error;
+
+        // Check a subsequent valid transfer can run after reset following error.
+        reset_dut();
+        run_transfer(4, "Recovery after reset and new valid transfer");
+
+        print_summary;
+        if (failed_tests != 0)
+            $display("[RESULT] Some tests failed. Inspect each FAIL above.");
+        else
+            $display("[RESULT] All executed test scenarios passed.");
+        $display("[DEBUG] k=%0d local_fail=%0d timeout_count=%0d expected_word=0x%08h", k, local_fail, timeout_count, expected_word);
+        $display("[DEBUG] held_addr=0x%08h held_len=%0d done_seen=%0b", held_addr, held_len, done_seen);
+        $finish;
+    end
+
+    initial begin
+        #2000000;
+        $display("");
+        $display("[GLOBAL TIMEOUT] Simulation exceeded 2,000,000 ns.");
+        failed_tests = failed_tests + 1;
+        print_summary;
+        $finish;
+    end
+endmodule
+
+
+// -----------------------------------------------------------------------------
+// SIMULATION-ONLY BEHAVIORAL MEMORY MODEL
+// -----------------------------------------------------------------------------
+module dma_memory_model (
+    input clk,
+    input rst_n,
+
+    input rd_req_valid,
+    output rd_req_ready,
+    input [31:0] rd_req_addr,
+    input [2:0] rd_req_len,
+    output rd_data_valid,
+    input rd_data_ready,
+    output [31:0] rd_data,
+    output rd_data_last,
+    output rd_resp_valid,
+    input rd_resp_ready,
+    output rd_resp_error,
+
+    input wr_req_valid,
+    output wr_req_ready,
+    input [31:0] wr_req_addr,
+    input [2:0] wr_req_len,
+    input wr_data_valid,
+    output wr_data_ready,
+    input [31:0] wr_data,
+    input wr_data_last,
+    output wr_resp_valid,
+    input wr_resp_ready,
+    output wr_resp_error,
+
+    input inject_rd_error,
+    input inject_wr_error
+);
+    reg [31:0] mem [0:1023];
+
+    localparam M_IDLE = 3'd0;
+    localparam M_START_DELAY = 3'd1;
+    localparam M_DATA = 3'd2;
+    localparam M_GAP = 3'd3;
+    localparam M_RESP = 3'd4;
+
+    reg [2:0] rd_state;
+    reg [2:0] wr_state;
+    reg [31:0] rd_addr_reg;
+    reg [31:0] wr_addr_reg;
+    reg [2:0] rd_len_reg;
+    reg [2:0] wr_len_reg;
+    reg [2:0] rd_beat;
+    reg [2:0] wr_beat;
+    reg [2:0] rd_delay;
+    reg [2:0] wr_delay;
+    reg rd_error_reg;
+    reg wr_error_reg;
+
+    assign rd_req_ready = (rd_state == M_IDLE);
+    assign rd_data_valid = (rd_state == M_DATA);
+    assign rd_data = mem[rd_addr_reg[11:2] + rd_beat];
+    assign rd_data_last = (rd_beat == (rd_len_reg - 1'b1));
+    assign rd_resp_valid = (rd_state == M_RESP);
+    assign rd_resp_error = rd_error_reg;
+
+    assign wr_req_ready = (wr_state == M_IDLE);
+    assign wr_data_ready = (wr_state == M_DATA) && (wr_delay == 0);
+    assign wr_resp_valid = (wr_state == M_RESP);
+    assign wr_resp_error = wr_error_reg;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rd_state <= M_IDLE;
+            wr_state <= M_IDLE;
+            rd_addr_reg <= 0;
+            wr_addr_reg <= 0;
+            rd_len_reg <= 0;
+            wr_len_reg <= 0;
+            rd_beat <= 0;
+            wr_beat <= 0;
+            rd_delay <= 0;
+            wr_delay <= 0;
+            rd_error_reg <= 0;
+            wr_error_reg <= 0;
+        end else begin
+            case (rd_state)
+                M_IDLE: begin
+                    if (rd_req_valid && rd_req_ready) begin
+                        rd_addr_reg <= rd_req_addr;
+                        rd_len_reg <= rd_req_len;
+                        rd_beat <= 0;
+                        rd_delay <= 2;
+                        rd_error_reg <= inject_rd_error;
+                        rd_state <= M_START_DELAY;
+                    end
+                end
+
+                M_START_DELAY: begin
+                    if (rd_delay > 0)
+                        rd_delay <= rd_delay - 1'b1;
+                    else
+                        rd_state <= M_DATA;
+                end
+
+                M_DATA: begin
+                    if (rd_data_valid && rd_data_ready) begin
+                        if (rd_beat == (rd_len_reg - 1'b1)) begin
+                            rd_state <= M_RESP;
+                        end else begin
+                            rd_beat <= rd_beat + 1'b1;
+                            rd_delay <= 1;
+                            rd_state <= M_GAP;
+                        end
+                    end
+                end
+
+                M_GAP: begin
+                    if (rd_delay > 0)
+                        rd_delay <= rd_delay - 1'b1;
+                    else
+                        rd_state <= M_DATA;
+                end
+
+                M_RESP: begin
+                    if (rd_resp_valid && rd_resp_ready)
+                        rd_state <= M_IDLE;
+                end
+
+                default: rd_state <= M_IDLE;
+            endcase
+
+            case (wr_state)
+                M_IDLE: begin
+                    if (wr_req_valid && wr_req_ready) begin
+                        wr_addr_reg <= wr_req_addr;
+                        wr_len_reg <= wr_req_len;
+                        wr_beat <= 0;
+                        wr_delay <= 1;
+                        wr_error_reg <= inject_wr_error;
+                        wr_state <= M_START_DELAY;
+                    end
+                end
+
+                M_START_DELAY: begin
+                    if (wr_delay > 0)
+                        wr_delay <= wr_delay - 1'b1;
+                    else
+                        wr_state <= M_DATA;
+                end
+
+                M_DATA: begin
+                    if (wr_data_valid && wr_data_ready) begin
+                        // Memory commits each accepted data beat. A later
+                        // error response cannot roll back already-written data.
+                        mem[wr_addr_reg[11:2] + wr_beat] <= wr_data;
+
+                        if (wr_data_last !=
+                            (wr_beat == (wr_len_reg - 1'b1))) begin
+                            wr_error_reg <= 1'b1;
+                        end
+
+                        if (wr_beat == (wr_len_reg - 1'b1)) begin
+                            wr_state <= M_RESP;
+                        end else begin
+                            wr_beat <= wr_beat + 1'b1;
+                            wr_delay <= 1;
+                            wr_state <= M_GAP;
+                        end
+                    end
+                end
+
+                M_GAP: begin
+                    if (wr_delay > 0)
+                        wr_delay <= wr_delay - 1'b1;
+                    else
+                        wr_state <= M_DATA;
+                end
+
+                M_RESP: begin
+                    if (wr_resp_valid && wr_resp_ready)
+                        wr_state <= M_IDLE;
+                end
+
+                default: wr_state <= M_IDLE;
+            endcase
+        end
+    end
+endmodule

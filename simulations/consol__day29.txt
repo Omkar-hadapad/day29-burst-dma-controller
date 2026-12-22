@@ -1,0 +1,370 @@
+ncsim> 
+ncsim> database -open waves -into waves.shm -default
+Created default SHM database waves
+ncsim> probe -create -shm tb_day29_dma.busy tb_day29_dma.clk tb_day29_dma.done t\
+b_day29_dma.done_seen tb_day29_dma.dst_addr tb_day29_dma.error tb_day29_dma.expe\
+cted_word tb_day29_dma.failed_tests tb_day29_dma.fifo_count tb_day29_dma.fifo_di\
+n tb_day29_dma.fifo_dout tb_day29_dma.fifo_empty tb_day29_dma.fifo_full tb_day29\
+_dma.fifo_pop tb_day29_dma.fifo_push tb_day29_dma.held_addr tb_day29_dma.held_le\
+n tb_day29_dma.i tb_day29_dma.inject_rd_error tb_day29_dma.inject_wr_error tb_da\
+y29_dma.k tb_day29_dma.length_words tb_day29_dma.local_fail tb_day29_dma.passed_\
+tests tb_day29_dma.rd_data tb_day29_dma.rd_data_last tb_day29_dma.rd_data_ready \
+tb_day29_dma.rd_data_valid tb_day29_dma.rd_req_addr tb_day29_dma.rd_req_len tb_d\
+ay29_dma.rd_req_ready tb_day29_dma.rd_req_valid tb_day29_dma.rd_resp_error tb_da\
+y29_dma.rd_resp_ready tb_day29_dma.rd_resp_valid tb_day29_dma.read_request_count\
+ tb_day29_dma.rst_n tb_day29_dma.src_addr tb_day29_dma.start tb_day29_dma.timeou\
+t_count tb_day29_dma.total_tests tb_day29_dma.total_words_checked tb_day29_dma.w\
+r_data tb_day29_dma.wr_data_last tb_day29_dma.wr_data_ready tb_day29_dma.wr_data\
+_valid tb_day29_dma.wr_req_addr tb_day29_dma.wr_req_len tb_day29_dma.wr_req_read\
+y tb_day29_dma.wr_req_valid tb_day29_dma.wr_resp_error tb_day29_dma.wr_resp_read\
+y tb_day29_dma.wr_resp_valid tb_day29_dma.write_request_count
+Created probe 1
+ncsim> run
+
+================================================================
+ DAY 29 BURST DMA - EXTENDED VERILOG-2001 REGRESSION
+================================================================
+
+----------------------------------------------------------------
+[TEST 01] START: Reset status and idle state
+----------------------------------------------------------------
+[TEST 01] PASS : Status clear and no requests in idle state
+
+----------------------------------------------------------------
+[TEST 02] START: FIFO reset and empty status
+----------------------------------------------------------------
+[TEST 02] PASS : FIFO empty, not full, count=0
+
+----------------------------------------------------------------
+[TEST 03] START: FIFO pop while empty
+----------------------------------------------------------------
+[TEST 03] PASS : Empty pop safely ignored
+
+----------------------------------------------------------------
+[TEST 04] START: FIFO single-word readback
+----------------------------------------------------------------
+[TEST 04] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 05] START: FIFO fill to depth 16
+----------------------------------------------------------------
+[TEST 05] PASS : FIFO full flag and count correct
+
+----------------------------------------------------------------
+[TEST 06] START: FIFO push while full
+----------------------------------------------------------------
+[TEST 06] PASS : FIFO remained full after extra push attempt
+
+----------------------------------------------------------------
+[TEST 07] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 07] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 08] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 08] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 09] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 09] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 10] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 10] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 11] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 11] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 12] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 12] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 13] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 13] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 14] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 14] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 15] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 15] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 16] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 16] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 17] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 17] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 18] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 18] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 19] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 19] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 20] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 20] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 21] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 21] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 22] START: FIFO ordering check
+----------------------------------------------------------------
+[TEST 22] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 23] START: FIFO empty after draining
+----------------------------------------------------------------
+[TEST 23] PASS : FIFO empty after all 16 words popped
+
+----------------------------------------------------------------
+[TEST 24] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 24] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 25] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 25] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 26] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 26] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 27] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 27] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 28] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 28] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 29] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 29] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 30] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 30] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 31] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 31] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 32] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 32] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 33] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 33] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 34] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 34] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 35] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 35] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 36] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 36] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 37] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 37] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 38] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 38] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 39] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 39] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 40] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 40] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 41] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 41] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 42] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 42] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 43] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 43] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 44] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 44] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 45] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 45] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 46] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 46] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 47] START: FIFO pointer wraparound/order
+----------------------------------------------------------------
+[TEST 47] PASS : Expected FIFO word observed and popped
+
+----------------------------------------------------------------
+[TEST 48] START: FIFO simultaneous push/pop at full
+----------------------------------------------------------------
+[TEST 48] PASS : Count remains 16 under simultaneous accepted push/pop
+
+----------------------------------------------------------------
+[TEST 49] START: One-word transfer
+----------------------------------------------------------------
+[TEST 49] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 50] START: Four-word full burst
+----------------------------------------------------------------
+[TEST 50] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 51] START: Five words: 4+1 bursts
+----------------------------------------------------------------
+[TEST 51] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 52] START: Seven words: 4+3 bursts
+----------------------------------------------------------------
+[TEST 52] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 53] START: Sixteen-word transfer
+----------------------------------------------------------------
+[TEST 53] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 54] START: Twenty-word transfer
+----------------------------------------------------------------
+[TEST 54] PASS : Transfer completed; all destination words match
+
+----------------------------------------------------------------
+[TEST 55] START: Reject zero transfer length
+----------------------------------------------------------------
+[TEST 55] PASS : Invalid configuration rejected with no active request
+
+----------------------------------------------------------------
+[TEST 56] START: Reject misaligned source address
+----------------------------------------------------------------
+[TEST 56] PASS : Invalid configuration rejected with no active request
+
+----------------------------------------------------------------
+[TEST 57] START: Reject misaligned destination address
+----------------------------------------------------------------
+[TEST 57] PASS : Invalid configuration rejected with no active request
+
+----------------------------------------------------------------
+[TEST 58] START: Reject source address range overflow
+----------------------------------------------------------------
+[TEST 58] PASS : Invalid configuration rejected with no active request
+
+----------------------------------------------------------------
+[TEST 59] START: Reject destination address range overflow
+----------------------------------------------------------------
+[TEST 59] PASS : Invalid configuration rejected with no active request
+
+----------------------------------------------------------------
+[TEST 60] START: Read request payload stable under backpressure
+----------------------------------------------------------------
+[TEST 60] PASS : Read request valid/address/length remained stable
+
+----------------------------------------------------------------
+[TEST 61] START: done pulse is exactly one clock cycle
+----------------------------------------------------------------
+[TEST 61] PASS : done observed high for one sampled cycle
+
+----------------------------------------------------------------
+[TEST 62] START: start while busy does not replace active configuration
+----------------------------------------------------------------
+[TEST 62] PASS : Active transfer retained its original configuration
+
+----------------------------------------------------------------
+[TEST 63] START: Injected read response error
+----------------------------------------------------------------
+[TEST 63] PASS : Read response error detected
+
+----------------------------------------------------------------
+[TEST 64] START: Injected write response error
+----------------------------------------------------------------
+[TEST 64] PASS : Write response error detected
+
+----------------------------------------------------------------
+[TEST 65] START: Recovery after reset and new valid transfer
+----------------------------------------------------------------
+[TEST 65] PASS : Transfer completed; all destination words match
+
+================================================================
+             DAY 29 DMA REGRESSION SUMMARY
+================================================================
+ Executed scenarios : 65
+ PASS               : 65
+ FAIL               : 0
+ Destination words checked : 57
+ Read request handshakes    : 21
+ Write request handshakes   : 20
+ FINAL RESULT       : PASS (for executed tests only)
+ Coverage reminder  : simulation does not replace RTL review or synthesis
+================================================================
+[RESULT] All executed test scenarios passed.
+[DEBUG] k=4 local_fail=0 timeout_count=37 expected_word=0xa6030303
+[DEBUG] held_addr=0x00000100 held_len=4 done_seen=1
+Simulation complete via $finish(1) at time 9400 NS + 0
+./day29_tb.v:698         $finish;
+ncsim> 
